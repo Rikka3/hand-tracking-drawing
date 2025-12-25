@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Precision Air Canvas: Ultra-Accuracy</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+    <style>
+        :root { --primary: #007bff; --bg: #0f172a; }
+        body { margin: 0; overflow: hidden; background: var(--bg); font-family: 'Inter', sans-serif; color: white; }
+        
+        canvas#mainCanvas { position: absolute; top: 0; left: 0; z-index: 1; background: #ffffff; cursor: none; }
+        
+        #ui { 
+            position: absolute; top: 20px; left: 20px; z-index: 100; 
+            background: rgba(255, 255, 255, 0.95); padding: 20px; border-radius: 16px; 
+            box-shadow: 0 10px 40px rgba(0,0,0,0.4); width: 300px; color: #1e293b;
+        }
+
+        .mode-indicator { 
+            padding: 12px; border-radius: 10px; text-align: center; font-weight: 800; 
+            margin-bottom: 20px; text-transform: uppercase; border: 2px solid #e2e8f0;
+            transition: all 0.2s ease;
+        }
+
+        .control-group { margin-bottom: 15px; }
+        label { font-size: 11px; font-weight: 700; color: #64748b; display: block; margin-bottom: 5px; text-transform: uppercase; }
+        
+        input[type="range"] { width: 100%; accent-color: var(--primary); }
+        
+        .btn { 
+            width: 100%; padding: 12px; margin-top: 8px; border: none; 
+            border-radius: 8px; cursor: pointer; font-weight: 700; transition: 0.3s;
+        }
+        
+        #cam-container {
+            position: absolute; bottom: 20px; right: 20px; 
+            width: 260px; height: 195px; border-radius: 16px;
+            overflow: hidden; border: 4px solid white; z-index: 50;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+        }
+        #gizmo-canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; transform: scaleX(-1); }
+        #cam-feed { width: 100%; height: 100%; transform: scaleX(-1); object-fit: cover; visibility: hidden; }
+
+        #cursor { 
+            position: absolute; width: 30px; height: 30px; 
+            border: 2px solid #000; border-radius: 50%; 
+            pointer-events: none; z-index: 60; transform: translate(-50%, -50%);
+            display: flex; align-items: center; justify-content: center;
+        }
+        #cursor::before { content: ''; width: 4px; height: 4px; background: red; border-radius: 50%; }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <div id="status" class="mode-indicator">Ready</div>
+        
+        <div class="control-group">
+            <label>Manual Zoom</label>
+            <input type="range" id="zoomCtrl" min="0.5" max="4" step="0.1" value="1">
+        </div>
+
+        <div class="control-group">
+            <label>Horizontal Pan</label>
+            <input type="range" id="panXCtrl" min="-1000" max="1000" step="1" value="0">
+        </div>
+
+        <div class="control-group">
+            <label>Vertical Pan</label>
+            <input type="range" id="panYCtrl" min="-1000" max="1000" step="1" value="0">
+        </div>
+
+        <div class="control-group">
+            <label>Stabilizer (Smoothing)</label>
+            <input type="range" id="smoothCtrl" min="1" max="25" value="12">
+        </div>
+
+        <div style="display: flex; gap: 10px;">
+            <div style="flex:1;">
+                <label>Ink Color</label>
+                <input type="color" id="colorPicker" value="#0f172a" style="width:100%; height:40px; border:none; border-radius:4px;">
+            </div>
+            <div style="width:80px;">
+                <label>Size</label>
+                <input type="number" id="sizePicker" value="8" style="width:100%; height:36px; border:1px solid #ddd; border-radius:4px; text-align:center;">
+            </div>
+        </div>
+
+        <button class="btn" onclick="clearCanvas()" style="background:#ef4444; color:white; margin-top:20px;">Reset Canvas</button>
+    </div>
+
+    <div id="cursor"></div>
+    <canvas id="mainCanvas"></canvas>
+
+    <div id="cam-container">
+        <video id="cam-feed" playsinline></video>
+        <canvas id="gizmo-canvas"></canvas>
+    </div>
+
+<script>
+    const video = document.getElementById('cam-feed');
+    const canvas = document.getElementById('mainCanvas');
+    const ctx = canvas.getContext('2d');
+    const gizmoCtx = document.getElementById('gizmo-canvas').getContext('2d');
+    const cursor = document.getElementById('cursor');
+    const statusIdx = document.getElementById('status');
+    
+    let state = {
+        x: 0, y: 0,
+        targetX: 0, targetY: 0,
+        isDrawing: false,
+        pinchThresh: 0.045
+    };
+
+    function clearCanvas() {
+        ctx.setTransform(1,0,0,1,0,0);
+        ctx.clearRect(0,0,canvas.width, canvas.height);
+    }
+
+    function resize() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+        document.getElementById('gizmo-canvas').width = 640;
+        document.getElementById('gizmo-canvas').height = 480;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    function onResults(results) {
+        gizmoCtx.clearRect(0, 0, 640, 480);
+        
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            const lm = results.multiHandLandmarks[0];
+            
+            // Draw Hand Skeleton for visual feedback
+            drawConnectors(gizmoCtx, lm, HAND_CONNECTIONS, {color: '#3b82f6', lineWidth: 4});
+            drawLandmarks(gizmoCtx, lm, {color: '#f43f5e', radius: 2});
+
+            // 1. COORDINATE PROJECTION
+            const rect = canvas.getBoundingClientRect();
+            state.targetX = (1 - lm[8].x) * rect.width;
+            state.targetY = lm[8].y * rect.height;
+
+            // 2. PRECISION SMOOTHING (Stabilizer)
+            const smoothing = document.getElementById('smoothCtrl').value;
+            const factor = 1 / smoothing;
+            state.x += (state.targetX - state.x) * factor;
+            state.y += (state.targetY - state.y) * factor;
+
+            // UI Feedback
+            cursor.style.left = state.x + 'px';
+            cursor.style.top = state.y + 'px';
+
+            // 3. INVERSE MAPPING (Manual Zoom/Pan Correction)
+            const zoom = parseFloat(document.getElementById('zoomCtrl').value);
+            const panX = parseFloat(document.getElementById('panXCtrl').value);
+            const panY = parseFloat(document.getElementById('panYCtrl').value);
+
+            // Apply manual view to the canvas CSS
+            canvas.style.transformOrigin = "0 0";
+            canvas.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+
+            // Map Screen Coordinates to Canvas World Coordinates
+            const worldX = (state.x - panX) / zoom;
+            const worldY = (state.y - panY) / zoom;
+
+            // 4. PINCH ACCURACY
+            const pinchDist = Math.hypot(lm[8].x - lm[4].x, lm[8].y - lm[4].y);
+            const isPinching = pinchDist < state.pinchThresh;
+
+            if (isPinching) {
+                statusIdx.innerText = "Ink Flowing";
+                statusIdx.style.background = "#dcfce7";
+                statusIdx.style.color = "#166534";
+                
+                // Drawing Settings
+                ctx.setTransform(zoom, 0, 0, zoom, panX, panY);
+                ctx.strokeStyle = document.getElementById('colorPicker').value;
+                ctx.lineWidth = document.getElementById('sizePicker').value / zoom;
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'round';
+
+                if (!state.isDrawing) {
+                    ctx.beginPath();
+                    ctx.moveTo(worldX, worldY);
+                    state.isDrawing = true;
+                } else {
+                    ctx.lineTo(worldX, worldY);
+                    ctx.stroke();
+                }
+            } else {
+                statusIdx.innerText = "Hovering";
+                statusIdx.style.background = "#f1f5f9";
+                statusIdx.style.color = "#64748b";
+                state.isDrawing = false;
+            }
+        } else {
+            state.isDrawing = false;
+        }
+    }
+
+    const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+    hands.setOptions({ 
+        maxNumHands: 1, 
+        modelComplexity: 1, 
+        minDetectionConfidence: 0.85, // Higher confidence for accuracy
+        minTrackingConfidence: 0.85 
+    });
+    hands.onResults(onResults);
+
+    const camera = new Camera(video, {
+        onFrame: async () => { await hands.send({image: video}); },
+        width: 640, height: 480
+    });
+    camera.start();
+</script>
+</body>
+</html>
